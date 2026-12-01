@@ -34,6 +34,15 @@ The folder can be anywhere, as long as the files stay together. The images are r
 the folder they're in, so keep the folder in a permanent place.
 
 If Windows shows "Windows protected your PC" the first time, click **More info → Run anyway**.
+If the window says "The publisher could not be verified. Are you sure you want to run this software?",
+type **R** to run it. To stop that question coming back, unblock the files once in PowerShell from the folder:
+
+```powershell
+Get-ChildItem | Unblock-File
+```
+
+If the screens don't change right away, sign out of Windows and back in. The pictures then stay put,
+including when you undock and dock again.
 
 ## Run it automatically (optional)
 
@@ -50,6 +59,32 @@ If you move the folder, run it again. To remove the task:
 ```powershell
 Unregister-ScheduledTask -TaskName 'Set Wallpapers' -Confirm:$false
 ```
+
+## Troubleshooting: what went wrong and how it was fixed
+
+I tested this on my work laptop with two Acer monitors on a Lenovo USB-C DisplayLink dock. It took several
+rounds to get right. Here's what went wrong each time and what fixed it.
+
+1. **Screens that were on were reported as "not active".** The first script expected a fixed set of monitors.
+   Windows also remembers old display connections (an old monitor, a dock that isn't plugged in), and the
+   script mixed those up with real screens. **Fix:** detect the screens that are on right now and ignore the
+   leftovers.
+2. **The same picture showed on every screen.** Setting the screens one after another made each picture
+   overwrite the last one, and with the fit set to Span Windows stretched one picture across everything.
+   **Fix (first try):** set each screen in turn and check it kept its picture. This helped on normal screens
+   but not on the dock (see 4).
+3. **Only 2 of 3 screens were found.** On the DisplayLink dock, one Acer was treated as a leftover connection.
+   **Fix:** take the list of screens from Windows itself, the same list Display settings shows.
+4. **Wrong screen sizes, and per-screen pictures didn't stick on the dock.** My laptop runs at 150% scaling
+   and the monitors at 100%, so the 1920x1080 monitors were reported as 2880x1620. Windows also ignored
+   per-screen pictures on the DisplayLink screens. **Fix:** read each screen's true size, build one picture
+   the shape of the whole desktop with each picture in its own spot, and set it with Span. This is how the
+   script works now.
+5. **The old version kept running.** After downloading a new version, the old copy was still the one running.
+   The folder couldn't be deleted while the script's window or a File Explorer window had it open.
+   **Fix:** close those windows, delete the old folder, download the ZIP fresh and extract it again.
+6. **The screens didn't update straight away.** **Fix:** sign out of Windows and back in. After that all three
+   pictures showed separately, and they stayed when I disconnected and reconnected the dock.
 
 ## Files
 
