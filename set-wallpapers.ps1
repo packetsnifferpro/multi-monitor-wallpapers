@@ -9,7 +9,8 @@
 #   3. Gives screen 1 monitor1.jpg, screen 2 monitor2.jpg, and so on, for any number of screens.
 #      .jpg, .jpeg, .png and .bmp all work (monitor1.png is fine too).
 # A screen with no matching picture is left as it is, and the window says which picture is missing.
-# Only the wallpaper image changes; fit, background color, slideshow and other settings are left alone.
+# Only the wallpaper image changes. The one exception: if the fit is set to Span, which stretches a
+# single picture across all screens, it is changed to Fill so each screen can show its own picture.
 #
 # Keep this script and the pictures together in one folder. The folder can live anywhere.
 # Double-click "Set Wallpapers.bat" to run it.
@@ -42,8 +43,12 @@ namespace MultiMonitorWallpaper
         string GetMonitorDevicePathAt(uint monitorIndex);
         uint GetMonitorDevicePathCount();
         RECT GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitorID);
-        // Remaining interface methods (SetBackgroundColor, SetPosition, SetSlideshow, ...)
-        // are intentionally not declared; they are never called.
+        void SetBackgroundColor(uint color);
+        uint GetBackgroundColor();
+        void SetPosition(int position);
+        int GetPosition();
+        // Remaining interface methods (SetSlideshow, GetSlideshow, ...) are intentionally
+        // not declared; they are never called.
     }
 
     [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")]
@@ -78,6 +83,8 @@ namespace MultiMonitorWallpaper
         public static string PathAt(uint i) { return DW.GetMonitorDevicePathAt(i); }
         public static RECT Rect(string id) { return DW.GetMonitorRECT(id); }
         public static void Set(string id, string file) { DW.SetWallpaper(id, file); }
+        public static int GetPosition() { return DW.GetPosition(); }
+        public static void SetPosition(int position) { DW.SetPosition(position); }
 
         // Returns "\\.\DISPLAYn<TAB>monitor device path" for every monitor attached to a display
         // output. The device path matches the one IDesktopWallpaper reports.
@@ -153,6 +160,22 @@ $plural  = $(if ($active.Count -eq 1) { 'screen' } else { 'screens' })
 Write-Host "You have $($active.Count) $plural."
 if ($ignored -gt 0) { Write-Host "($ignored leftover display connection(s) Windows remembers were ignored.)" }
 Write-Host ""
+
+# With the fit set to Span, Windows stretches one picture across every screen, so only the last
+# picture set would show. Switch to Fill so each screen keeps its own picture.
+$DWPOS_FILL = 4; $DWPOS_SPAN = 5
+if ($active.Count -gt 1) {
+    try {
+        if ($dw::GetPosition() -eq $DWPOS_SPAN) {
+            $dw::SetPosition($DWPOS_FILL)
+            Write-Host "Your wallpaper fit was set to Span, which stretches one picture across all screens."
+            Write-Host "Changed it to Fill so each screen gets its own picture."
+            Write-Host ""
+        }
+    } catch {
+        Write-Warning "Could not check the wallpaper fit. If every screen shows the same picture, set 'Choose a fit' to Fill in Settings > Personalization > Background."
+    }
+}
 
 $missing = @()
 for ($n = 0; $n -lt $active.Count; $n++) {

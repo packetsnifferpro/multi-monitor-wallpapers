@@ -14,7 +14,8 @@ It works with any number of screens.
 - If a screen has no picture, the window says which file to add (for example `monitor4.jpg`).
   That screen keeps its current wallpaper.
 - `.jpg`, `.jpeg`, `.png` and `.bmp` all work, so `monitor2.png` is fine too.
-- Only the wallpaper image changes. Fit style, background color, slideshow and other settings are left alone.
+- Only the wallpaper image changes. The one exception: if the fit is set to **Span**, which stretches one
+  picture across all screens, the script switches it to **Fill** so each screen gets its own picture.
 - If two screens get each other's pictures, swap the file names.
 
 ## Use it
