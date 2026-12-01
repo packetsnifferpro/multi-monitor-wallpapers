@@ -13,7 +13,7 @@ the built-in `IDesktopWallpaper` COM interface. You don't need to install anythi
 
 - The built-in laptop screen is detected automatically. External screens follow Windows' monitor order.
 - Missing images are skipped.
-- Only the wallpaper image changes. Fit style, background colour, slideshow and other settings are left alone.
+- Only the wallpaper image changes. Fit style, background color, slideshow and other settings are left alone.
 
 ## Use it
 
