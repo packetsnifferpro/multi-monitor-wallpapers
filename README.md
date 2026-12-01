@@ -9,8 +9,11 @@ The script finds the screens that are switched on and numbers them 1, 2, 3 and s
 Windows' display order. Screen 1 gets `monitor1.jpg`, screen 2 gets `monitor2.jpg`, and so on.
 It works with any number of screens.
 
-- Old connections Windows remembers, like a monitor or dock that isn't plugged in, are ignored.
-- The window tells you how many screens you have and which picture went on each one.
+- It uses the same list of screens as Windows' Display settings, including screens on USB / DisplayLink docks.
+  Old connections Windows remembers, like a monitor or dock that isn't plugged in, are ignored.
+- Screens are set one at a time, then checked. If a screen lost its picture, it is set again.
+- The window tells you how many screens you have and which picture went on each one, with Windows' name
+  for each screen (like `\\.\DISPLAY1`).
 - If a screen has no picture, the window says which file to add (for example `monitor4.jpg`).
   That screen keeps its current wallpaper.
 - `.jpg`, `.jpeg`, `.png` and `.bmp` all work, so `monitor2.png` is fine too.
