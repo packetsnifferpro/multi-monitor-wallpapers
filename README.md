@@ -5,20 +5,23 @@ the built-in `IDesktopWallpaper` COM interface. You don't need to install anythi
 
 ## How it picks images
 
-| Active monitors | Images used |
-|---|---|
-| 3 | `monitor1.jpg` on the built-in laptop screen, `monitor2.jpg` and `monitor3.jpg` on the external screens |
-| 2 (e.g. laptop lid closed) | `monitor2.jpg`, `monitor3.jpg` â€” the external screens keep the same images |
-| 1 | `monitor1.jpg` |
+The script finds the screens that are switched on and numbers them 1, 2, 3 and so on, in
+Windows' display order. Screen 1 gets `monitor1.jpg`, screen 2 gets `monitor2.jpg`, and so on.
+It works with any number of screens.
 
-- The built-in laptop screen is detected automatically. External screens follow Windows' monitor order.
-- Missing images are skipped.
+- Old connections Windows remembers, like a monitor or dock that isn't plugged in, are ignored.
+- The window tells you how many screens you have and which picture went on each one.
+- If a screen has no picture, the window says which file to add (for example `monitor4.jpg`).
+  That screen keeps its current wallpaper.
+- `.jpg`, `.jpeg`, `.png` and `.bmp` all work, so `monitor2.png` is fine too.
 - Only the wallpaper image changes. Fit style, background color, slideshow and other settings are left alone.
+- If two screens get each other's pictures, swap the file names.
 
 ## Use it
 
 1. Download or clone this repository. If you downloaded a ZIP, **extract it first**.
-2. Replace `monitor1.jpg`, `monitor2.jpg` and `monitor3.jpg` with your own pictures, keeping the same names.
+2. Put one picture per screen in the folder, named `monitor1.jpg`, `monitor2.jpg`, `monitor3.jpg` and so on.
+   The sample pictures are there to replace.
 3. Double-click **`Set Wallpapers.bat`**.
 
 The folder can be anywhere, as long as the files stay together. The images are read from
@@ -28,7 +31,7 @@ If Windows shows "Windows protected your PC" the first time, click **More info â
 
 ## Run it automatically (optional)
 
-To re-apply the wallpapers at log on and whenever you close the lid or plug in a monitor,
+To re-apply the wallpapers at log on and whenever you plug in or unplug a monitor or close the lid,
 run this once from the folder:
 
 ```powershell
@@ -47,4 +50,4 @@ Unregister-ScheduledTask -TaskName 'Set Wallpapers' -Confirm:$false
 - `set-wallpapers.ps1`: the script
 - `Set Wallpapers.bat`: double-click launcher. Execution policy is bypassed for that one run only.
 - `register-task.ps1`: optional scheduled task setup
-- `monitor1.jpg`, `monitor2.jpg`, `monitor3.jpg`: the images
+- `monitor1.jpg`, `monitor2.jpg`, `monitor3.jpg`: sample pictures for three screens

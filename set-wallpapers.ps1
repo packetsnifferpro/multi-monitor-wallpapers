@@ -1,25 +1,31 @@
 # set-wallpapers.ps1
-# Sets a different wallpaper on each active monitor using the Windows IDesktopWallpaper COM interface.
-#   3 active monitors -> monitor1.jpg on the built-in laptop screen, then monitor2.jpg and
-#                        monitor3.jpg on the external screens (in Windows' monitor order)
-#   2 active monitors -> monitor2.jpg, monitor3.jpg (laptop lid closed; externals keep their images)
-#   1 active monitor  -> monitor1.jpg
-# Missing image files are skipped. Only the per-monitor wallpaper image is changed;
-# fit/position, background colour, slideshow and all other settings are left alone.
+# Puts a different wallpaper on each active screen using the Windows IDesktopWallpaper COM interface.
 #
-# Keep this script and the three images together in one folder. The folder can live
-# anywhere (Desktop, Downloads, USB stick...). Double-click "Set Wallpapers.bat" to run it.
+# How it works:
+#   1. Finds the screens that are switched on. Leftover connections Windows remembers (an old
+#      monitor, a dock that isn't plugged in) are ignored.
+#   2. Numbers the active screens 1, 2, 3 ... in Windows' display order (\\.\DISPLAY1, DISPLAY2 ...),
+#      the same order Windows uses for its display numbers.
+#   3. Gives screen 1 monitor1.jpg, screen 2 monitor2.jpg, and so on, for any number of screens.
+#      .jpg, .jpeg, .png and .bmp all work (monitor1.png is fine too).
+# A screen with no matching picture is left as it is, and the window says which picture is missing.
+# Only the wallpaper image changes; fit, background color, slideshow and other settings are left alone.
+#
+# Keep this script and the pictures together in one folder. The folder can live anywhere.
+# Double-click "Set Wallpapers.bat" to run it.
 
 $ErrorActionPreference = 'Stop'
-# Images are read from the same folder as this script, wherever it is.
+# Pictures are read from the same folder as this script, wherever it is.
 $WallpaperDir = $PSScriptRoot
+$Extensions   = '.jpg', '.jpeg', '.png', '.bmp'
 
-if (-not ('WallpaperInterop.DesktopWallpaperFactory' -as [type])) {
+if (-not ('MultiMonitorWallpaper.Native' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-namespace WallpaperInterop
+namespace MultiMonitorWallpaper
 {
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
@@ -36,17 +42,33 @@ namespace WallpaperInterop
         string GetMonitorDevicePathAt(uint monitorIndex);
         uint GetMonitorDevicePathCount();
         RECT GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitorID);
-        // Remaining interface methods (SetBackgroundColor, GetBackgroundColor, SetPosition,
-        // GetPosition, SetSlideshow, ...) are intentionally not declared; they are never called.
+        // Remaining interface methods (SetBackgroundColor, SetPosition, SetSlideshow, ...)
+        // are intentionally not declared; they are never called.
     }
 
     [ComImport, Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD")]
     public class DesktopWallpaperClass { }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]  public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
     // PowerShell cannot call COM interface methods on the runtime object directly,
     // so all calls go through these static wrappers.
-    public static class DesktopWallpaperFactory
+    public static class Native
     {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum,
+                                                      ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+        private const uint EDD_GET_DEVICE_INTERFACE_NAME = 1;
+
         private static IDesktopWallpaper _dw;
         private static IDesktopWallpaper DW
         {
@@ -56,66 +78,107 @@ namespace WallpaperInterop
         public static string PathAt(uint i) { return DW.GetMonitorDevicePathAt(i); }
         public static RECT Rect(string id) { return DW.GetMonitorRECT(id); }
         public static void Set(string id, string file) { DW.SetWallpaper(id, file); }
+
+        // Returns "\\.\DISPLAYn<TAB>monitor device path" for every monitor attached to a display
+        // output. The device path matches the one IDesktopWallpaper reports.
+        public static string[] DisplayMap()
+        {
+            List<string> result = new List<string>();
+            for (uint a = 0; ; a++)
+            {
+                DISPLAY_DEVICE adapter = new DISPLAY_DEVICE();
+                adapter.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevices(null, a, ref adapter, 0)) break;
+                for (uint m = 0; ; m++)
+                {
+                    DISPLAY_DEVICE mon = new DISPLAY_DEVICE();
+                    mon.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                    if (!EnumDisplayDevices(adapter.DeviceName, m, ref mon, EDD_GET_DEVICE_INTERFACE_NAME)) break;
+                    if (!String.IsNullOrEmpty(mon.DeviceID))
+                        result.Add(adapter.DeviceName + "\t" + mon.DeviceID);
+                }
+            }
+            return result.ToArray();
+        }
     }
 }
 '@
 }
 
-$dw = [WallpaperInterop.DesktopWallpaperFactory]
+$dw = [MultiMonitorWallpaper.Native]
 
-# Enumerate monitor paths; inactive ones (e.g. closed laptop lid) fail GetMonitorRECT or have zero size.
-$count = $dw::Count()
+# Windows' display number for each monitor device path (\\.\DISPLAY3 -> 3).
+$displayNumber = @{}
+try {
+    foreach ($line in $dw::DisplayMap()) {
+        $name, $devicePath = $line -split "`t", 2
+        if ($name -match 'DISPLAY(\d+)$') { $displayNumber[$devicePath.ToUpper()] = [int]$Matches[1] }
+    }
+} catch {
+    Write-Warning "Could not read Windows' display numbers; screens will be numbered left to right."
+}
+
+# Find the active screens. Inactive connections fail GetMonitorRECT or have zero size.
+$count  = $dw::Count()
 $active = @()
 for ($i = 0; $i -lt $count; $i++) {
     $path = $dw::PathAt($i)
     try {
         $r = $dw::Rect($path)
-        if (($r.Right - $r.Left) -gt 0 -and ($r.Bottom - $r.Top) -gt 0) {
-            $active += [pscustomobject]@{ Index = $i; Path = $path; Rect = "$($r.Left),$($r.Top) $($r.Right - $r.Left)x$($r.Bottom - $r.Top)" }
-            continue
+        $w = $r.Right - $r.Left
+        $h = $r.Bottom - $r.Top
+        if ($w -gt 0 -and $h -gt 0) {
+            $num = $displayNumber[$path.ToUpper()]
+            $active += [pscustomobject]@{
+                Path    = $path
+                Display = $(if ($num) { $num } else { [int]::MaxValue })
+                Left    = $r.Left
+                Top     = $r.Top
+                Size    = "${w}x${h}"
+            }
         }
     } catch { }
-    Write-Host "Monitor path $i is not active - ignored."
 }
 
-Write-Host "Found $count monitor path(s), $($active.Count) active."
-
-# Put the built-in (laptop) screen first so it gets monitor1.jpg and the external screens
-# get the same images whether the lid is open or closed. Windows reports a built-in panel
-# with VideoOutputTechnology 0x80000000. If this lookup fails, Windows' order is kept.
-$internalIds = @()
-try {
-    $internalIds = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction Stop |
-        Where-Object { [uint32]$_.VideoOutputTechnology -eq [uint32]2147483648 } |
-        ForEach-Object { ($_.InstanceName -replace '_\d+$', '').ToUpper() }
-} catch {
-    Write-Warning "Could not detect the built-in screen; using Windows' monitor order."
-}
-foreach ($m in $active) {
-    # \\?\DISPLAY#AUO259B#5&...&UID256#{guid}  ->  DISPLAY\AUO259B\5&...&UID256
-    $id = ($m.Path -replace '^\\\\\?\\', '' -replace '#\{[^}]+\}$', '' -replace '#', '\').ToUpper()
-    $m | Add-Member -NotePropertyName Internal -NotePropertyValue ($internalIds -contains $id)
-}
-$active = @($active | Where-Object Internal) + @($active | Where-Object { -not $_.Internal })
-
-switch ($active.Count) {
-    3       { $images = 'monitor1.jpg', 'monitor2.jpg', 'monitor3.jpg' }
-    2       { $images = 'monitor2.jpg', 'monitor3.jpg' }
-    1       { $images = @('monitor1.jpg') }
-    default { Write-Warning "Unsupported number of active monitors ($($active.Count)). Nothing changed."; return }
+if ($active.Count -eq 0) {
+    Write-Warning "No active screens found. Nothing changed."
+    return
 }
 
+# Windows' display order first; any screen without a display number goes after, left to right.
+$active = @($active | Sort-Object Display, Left, Top)
+
+$ignored = $count - $active.Count
+$plural  = $(if ($active.Count -eq 1) { 'screen' } else { 'screens' })
+Write-Host "You have $($active.Count) $plural."
+if ($ignored -gt 0) { Write-Host "($ignored leftover display connection(s) Windows remembers were ignored.)" }
+Write-Host ""
+
+$missing = @()
 for ($n = 0; $n -lt $active.Count; $n++) {
-    $mon  = $active[$n]
-    $file = Join-Path $WallpaperDir $images[$n]
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-        Write-Warning "Monitor $($n + 1) (path $($mon.Index), $($mon.Rect)$(if ($mon.Internal) { ', built-in' })): $file not found - skipped."
+    $screen = $n + 1
+    $mon    = $active[$n]
+    $label  = "Screen $screen ($($mon.Size)$(if ($mon.Display -ne [int]::MaxValue) { ", Windows display $($mon.Display)" }))"
+
+    $file = $null
+    foreach ($ext in $Extensions) {
+        $candidate = Join-Path $WallpaperDir "monitor$screen$ext"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $file = $candidate; break }
+    }
+    if (-not $file) {
+        Write-Warning "$label`: no picture named monitor$screen.jpg in $WallpaperDir - left as it is."
+        $missing += "monitor$screen.jpg"
         continue
     }
     try {
         $dw::Set($mon.Path, $file)
-        Write-Host "Monitor $($n + 1) (path $($mon.Index), $($mon.Rect)$(if ($mon.Internal) { ', built-in' })): set to $file"
+        Write-Host "$label -> $(Split-Path -Leaf $file)"
     } catch {
-        Write-Warning "Monitor $($n + 1) (path $($mon.Index)): failed to set $file - $($_.Exception.Message)"
+        Write-Warning "$label`: could not set $(Split-Path -Leaf $file) - $($_.Exception.Message)"
     }
+}
+
+if ($missing.Count -gt 0) {
+    Write-Host ""
+    Write-Host "Add $($missing -join ', ') to this folder to give every screen its own picture."
 }
