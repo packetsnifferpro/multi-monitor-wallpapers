@@ -1,7 +1,7 @@
 # multi-monitor-wallpapers
 
-A different wallpaper on each monitor in Windows 10/11, set by a PowerShell script through
-the built-in `IDesktopWallpaper` COM interface. You don't need to install anything or have admin rights.
+A different wallpaper on each monitor in Windows 10/11, set by a PowerShell script. You don't need to
+install anything or have admin rights.
 
 ## How it picks images
 
@@ -9,17 +9,19 @@ The script finds the screens that are switched on and numbers them 1, 2, 3 and s
 Windows' display order. Screen 1 gets `monitor1.jpg`, screen 2 gets `monitor2.jpg`, and so on.
 It works with any number of screens.
 
-- It uses the same list of screens as Windows' Display settings, including screens on USB / DisplayLink docks.
-  Old connections Windows remembers, like a monitor or dock that isn't plugged in, are ignored.
-- Screens are set one at a time, then checked. If a screen lost its picture, it is set again.
+- It uses the same list of screens as Windows' Display settings, including screens on USB / DisplayLink docks,
+  and reads each screen's true size, even when screens use different scaling (like a laptop at 150% and
+  monitors at 100%).
+- It builds one picture the shape of your whole desktop, with each screen's picture cropped to fill exactly
+  that screen, and sets it with the fit **Span**. This works on every kind of screen, including DisplayLink docks.
+  The combined picture is kept in `%LOCALAPPDATA%\MultiMonitorWallpapers`. Your own pictures aren't changed.
 - The window tells you how many screens you have and which picture went on each one, with Windows' name
-  for each screen (like `\\.\DISPLAY1`).
+  and size for each screen (like `\\.\DISPLAY1, 1920x1200, 150%`).
 - If a screen has no picture, the window says which file to add (for example `monitor4.jpg`).
-  That screen keeps its current wallpaper.
+  That screen shows black until you add it.
 - `.jpg`, `.jpeg`, `.png` and `.bmp` all work, so `monitor2.png` is fine too.
-- Only the wallpaper image changes. The one exception: if the fit is set to **Span**, which stretches one
-  picture across all screens, the script switches it to **Fill** so each screen gets its own picture.
 - If two screens get each other's pictures, swap the file names.
+- Run it again after you plug in, unplug or move a screen, or set up the scheduled task below to do it for you.
 
 ## Use it
 

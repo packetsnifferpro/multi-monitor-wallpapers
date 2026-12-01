@@ -1,28 +1,32 @@
 # set-wallpapers.ps1
-# Puts a different wallpaper on each active screen using the Windows IDesktopWallpaper COM interface.
+# Puts a different wallpaper on each active screen.
 #
 # How it works:
 #   1. Asks Windows which screens are switched on right now (the same list Display settings uses),
-#      including screens on USB / DisplayLink docks.
-#   2. Matches each screen to its wallpaper slot. Leftover connections Windows remembers (an old
-#      monitor, a dock that isn't plugged in) are ignored.
-#   3. Numbers the screens 1, 2, 3 ... in Windows' display order (\\.\DISPLAY1, DISPLAY2 ...) and gives
+#      including screens on USB / DisplayLink docks, with their true sizes in pixels, even when
+#      Windows scaling (125%, 150% ...) differs between screens.
+#   2. Numbers the screens 1, 2, 3 ... in Windows' display order (\\.\DISPLAY1, DISPLAY2 ...) and gives
 #      screen 1 monitor1.jpg, screen 2 monitor2.jpg, and so on, for any number of screens.
 #      .jpg, .jpeg, .png and .bmp all work (monitor1.png is fine too).
-#   4. Sets one screen at a time, then checks each screen kept its picture and retries once if not.
-# A screen with no matching picture is left as it is, and the window says which picture is missing.
-# Only the wallpaper image changes. The one exception: if the fit is set to Span, which stretches a
-# single picture across all screens, it is changed to Fill so each screen can show its own picture.
+#   3. Builds one big picture the shape of your whole desktop, with each screen's picture cropped to
+#      fill exactly the area of that screen, and sets it with the fit "Span". This works the same on
+#      every kind of screen, including DisplayLink docks, where Windows' per-screen setting can fail.
+#   4. Reads the setting back and says if Windows didn't keep it.
+# A screen with no matching picture is left black, and the window says which picture is missing.
 #
+# The combined picture is saved in %LOCALAPPDATA%\MultiMonitorWallpapers. Your own pictures are not changed.
 # Keep this script and the pictures together in one folder. The folder can live anywhere.
-# Double-click "Set Wallpapers.bat" to run it.
+# Double-click "Set Wallpapers.bat" to run it. Run it again after you plug in, unplug or move a screen.
 
 $ErrorActionPreference = 'Stop'
 # Pictures are read from the same folder as this script, wherever it is.
 $WallpaperDir = $PSScriptRoot
 $Extensions   = '.jpg', '.jpeg', '.png', '.bmp'
+$OutDir       = Join-Path $env:LOCALAPPDATA 'MultiMonitorWallpapers'
 
-if (-not ('MultiMonitorWallpaper.Native2' -as [type])) {
+Add-Type -AssemblyName System.Drawing
+
+if (-not ('MultiMonitorWallpaper.Native3' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -57,17 +61,6 @@ namespace MultiMonitorWallpaper
     public class DesktopWallpaperClass { }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct DISPLAY_DEVICE
-    {
-        public int cb;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]  public string DeviceName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
-        public int StateFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     public struct MONITORINFOEX
     {
         public int cbSize;
@@ -79,49 +72,67 @@ namespace MultiMonitorWallpaper
 
     // PowerShell cannot call COM interface methods on the runtime object directly,
     // so all calls go through these static wrappers.
-    public static class Native2
+    public static class Native3
     {
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum,
-                                                      ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
-        private const uint EDD_GET_DEVICE_INTERFACE_NAME = 1;
-
         private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, ref RECT lprcMonitor, IntPtr dwData);
         [DllImport("user32.dll")]
         private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+        [DllImport("shcore.dll")]
+        private static extern int SetProcessDpiAwareness(int value);
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+        [DllImport("shcore.dll")]
+        private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
-        private static IDesktopWallpaper _dw;
-        private static IDesktopWallpaper DW
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string pvParam, uint fWinIni);
+
+        private static readonly IntPtr PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+        private static readonly IntPtr PER_MONITOR_AWARE    = new IntPtr(-3);
+
+        // Ask Windows for real pixel sizes on every screen, even when screens use different scaling.
+        // Returns how far that worked: "per-monitor", "system" or "none".
+        public static string DpiAware()
         {
-            get { if (_dw == null) _dw = (IDesktopWallpaper)new DesktopWallpaperClass(); return _dw; }
+            try { if (SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2) != IntPtr.Zero) return "per-monitor"; } catch { }
+            try { if (SetThreadDpiAwarenessContext(PER_MONITOR_AWARE) != IntPtr.Zero) return "per-monitor"; } catch { }
+            try { if (SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)) return "per-monitor"; } catch { }
+            try { if (SetProcessDpiAwareness(2) == 0) return "per-monitor"; } catch { }
+            try { if (SetProcessDPIAware()) return "system"; } catch { }
+            return "none";
         }
-        public static uint Count() { return DW.GetMonitorDevicePathCount(); }
-        public static string PathAt(uint i) { return DW.GetMonitorDevicePathAt(i); }
-        public static RECT Rect(string id) { return DW.GetMonitorRECT(id); }
-        public static void Set(string id, string file) { DW.SetWallpaper(id, file); }
-        public static string Get(string id) { return DW.GetWallpaper(id); }
-        public static int GetPosition() { return DW.GetPosition(); }
-        public static void SetPosition(int position) { DW.SetPosition(position); }
 
-        // Use real pixel sizes, so screen sizes match what IDesktopWallpaper reports
-        // even when Windows scaling (125%, 150% ...) is on.
-        public static void DpiAware() { try { SetProcessDPIAware(); } catch { } }
-
-        // Screens that are switched on right now: "\\.\DISPLAYn<TAB>left<TAB>top<TAB>right<TAB>bottom".
+        // Screens that are switched on right now:
+        // "\\.\DISPLAYn<TAB>left<TAB>top<TAB>right<TAB>bottom<TAB>scaling percent (0 if unknown)".
+        public static string DpiMode = "";
         public static string[] ActiveMonitors()
         {
+            // Done here so it applies to the same thread that reads the screen sizes.
+            DpiMode = DpiAware();
             List<string> list = new List<string>();
             MonitorEnumProc cb = delegate(IntPtr h, IntPtr hdc, ref RECT r, IntPtr d)
             {
                 MONITORINFOEX mi = new MONITORINFOEX();
                 mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
                 if (GetMonitorInfo(h, ref mi))
+                {
+                    uint pct = 0;
+                    try
+                    {
+                        uint dx, dy;
+                        if (GetDpiForMonitor(h, 0, out dx, out dy) == 0) pct = (uint)Math.Round(dx * 100.0 / 96.0);
+                    }
+                    catch { }
                     list.Add(mi.szDevice + "\t" + mi.rcMonitor.Left + "\t" + mi.rcMonitor.Top + "\t" +
-                             mi.rcMonitor.Right + "\t" + mi.rcMonitor.Bottom);
+                             mi.rcMonitor.Right + "\t" + mi.rcMonitor.Bottom + "\t" + pct);
+                }
                 return true;
             };
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero);
@@ -129,49 +140,45 @@ namespace MultiMonitorWallpaper
             return list.ToArray();
         }
 
-        // "\\.\DISPLAYn<TAB>monitor device path" for every monitor attached to a display output.
-        public static string[] DisplayMap()
+        private static IDesktopWallpaper _dw;
+        private static IDesktopWallpaper DW
         {
-            List<string> result = new List<string>();
-            for (uint a = 0; ; a++)
-            {
-                DISPLAY_DEVICE adapter = new DISPLAY_DEVICE();
-                adapter.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
-                if (!EnumDisplayDevices(null, a, ref adapter, 0)) break;
-                for (uint m = 0; ; m++)
-                {
-                    DISPLAY_DEVICE mon = new DISPLAY_DEVICE();
-                    mon.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
-                    if (!EnumDisplayDevices(adapter.DeviceName, m, ref mon, EDD_GET_DEVICE_INTERFACE_NAME)) break;
-                    if (!String.IsNullOrEmpty(mon.DeviceID))
-                        result.Add(adapter.DeviceName + "\t" + mon.DeviceID);
-                }
-            }
-            return result.ToArray();
+            get { if (_dw == null) _dw = (IDesktopWallpaper)new DesktopWallpaperClass(); return _dw; }
+        }
+        public static int GetPosition() { return DW.GetPosition(); }
+        public static void SetPosition(int position) { DW.SetPosition(position); }
+        // A null monitor sets the same picture on every screen, which is what Span needs.
+        public static void SetAll(string file) { DW.SetWallpaper(null, file); }
+        public static string GetAll() { return DW.GetWallpaper(null); }
+
+        // Older route, used only if the one above fails. The caller sets the Span style in the registry first.
+        public static bool SetClassic(string file)
+        {
+            const uint SPI_SETDESKWALLPAPER = 20, SPIF_UPDATEINIFILE = 1, SPIF_SENDCHANGE = 2;
+            return SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, file, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
         }
     }
 }
 '@
 }
 
-$dw = [MultiMonitorWallpaper.Native2]
-$dw::DpiAware()
+$nat = [MultiMonitorWallpaper.Native3]
 
-# "\\?\DISPLAY#ACR0614#5&2a...&UID4352#{e6f07b5f-...}" -> "DISPLAY#ACR0614#5&2A...&UID4352"
-function Get-ShortId([string]$p) {
-    return ($p -replace '^\\\\\?\\', '' -replace '#\{[^}]+\}$', '').ToUpper()
+function Get-ErrorText($err) {
+    $ex = $err.Exception
+    while ($ex.InnerException) { $ex = $ex.InnerException }
+    return ('{0} (error 0x{1:X8})' -f $ex.Message.Trim(), $ex.HResult)
 }
 
-# 1. Screens that are on right now, from Windows' own list.
+# 1. Screens that are on right now, with true pixel sizes.
 $screens = @()
-foreach ($line in $dw::ActiveMonitors()) {
-    $dev, $l, $t, $r, $b = $line -split "`t"
+foreach ($line in $nat::ActiveMonitors()) {
+    $dev, $l, $t, $r, $b, $pct = $line -split "`t"
     $num = $(if ($dev -match 'DISPLAY(\d+)$') { [int]$Matches[1] } else { [int]::MaxValue })
     $screens += [pscustomobject]@{
         Device = $dev; Number = $num
-        Left = [int]$l; Top = [int]$t; Right = [int]$r; Bottom = [int]$b
-        Size = "$([int]$r - [int]$l)x$([int]$b - [int]$t)"
-        Paths = @(); Guessed = $false
+        Left = [int]$l; Top = [int]$t; Width = [int]$r - [int]$l; Height = [int]$b - [int]$t
+        Scale = [int]$pct
     }
 }
 if ($screens.Count -eq 0) {
@@ -181,131 +188,150 @@ if ($screens.Count -eq 0) {
 # Windows' display order, then left to right.
 $screens = @($screens | Sort-Object Number, Left, Top)
 
-# 2. Wallpaper slots Windows keeps (one per monitor it has ever seen).
-$deviceOf = @{}
-try {
-    foreach ($line in $dw::DisplayMap()) {
-        $dev, $iface = $line -split "`t", 2
-        $deviceOf[(Get-ShortId $iface)] = $dev
-    }
-} catch { }
-
-$slots = @()
-$count = $dw::Count()
-for ($i = 0; $i -lt $count; $i++) {
-    $p = $dw::PathAt($i)
-    $rect = $null
-    try { $rect = $dw::Rect($p) } catch { }
-    $slots += [pscustomobject]@{ Path = $p; Short = (Get-ShortId $p); Rect = $rect; Screen = $null }
-}
-
-# Match slots to screens: first by device name, then by position and size.
-foreach ($s in $slots) {
-    $dev = $deviceOf[$s.Short]
-    if ($dev) {
-        $match = $screens | Where-Object { $_.Device -eq $dev } | Select-Object -First 1
-        if ($match) { $match.Paths += $s.Path; $s.Screen = $match }
-    }
-}
-foreach ($s in $slots | Where-Object { -not $_.Screen -and $_.Rect }) {
-    $r = $s.Rect
-    if (($r.Right - $r.Left) -le 0) { continue }
-    $match = $screens | Where-Object {
-        $_.Paths.Count -eq 0 -and $_.Left -eq $r.Left -and $_.Top -eq $r.Top -and
-        $_.Right -eq $r.Right -and $_.Bottom -eq $r.Bottom } | Select-Object -First 1
-    if ($match) { $match.Paths += $s.Path; $s.Screen = $match }
-}
-# If exactly one screen is still unmatched, it must be one of the unmatched slots
-# (this happens with some USB / DisplayLink docks). Give it all of them.
-$unmatchedScreens = @($screens | Where-Object { $_.Paths.Count -eq 0 })
-$unmatchedSlots   = @($slots | Where-Object { -not $_.Screen })
-if ($unmatchedScreens.Count -eq 1 -and $unmatchedSlots.Count -gt 0) {
-    $unmatchedScreens[0].Paths   = @($unmatchedSlots | ForEach-Object { $_.Path })
-    $unmatchedScreens[0].Guessed = $true
-}
-
-$plural  = $(if ($screens.Count -eq 1) { 'screen' } else { 'screens' })
+$plural = $(if ($screens.Count -eq 1) { 'screen' } else { 'screens' })
 Write-Host "You have $($screens.Count) $plural."
+if ($nat::DpiMode -ne 'per-monitor') {
+    Write-Warning "This version of Windows didn't give true screen sizes, so pictures may be slightly off if your screens use different scaling."
+}
 Write-Host ""
 
-# With the fit set to Span, Windows stretches one picture across every screen, so only the last
-# picture set would show. Switch to Fill so each screen keeps its own picture.
-$DWPOS_FILL = 4; $DWPOS_SPAN = 5
-if ($screens.Count -gt 1) {
-    try {
-        if ($dw::GetPosition() -eq $DWPOS_SPAN) {
-            $dw::SetPosition($DWPOS_FILL)
-            Start-Sleep -Milliseconds 1000
-            Write-Host "Your wallpaper fit was set to Span, which stretches one picture across all screens."
-            Write-Host "Changed it to Fill so each screen gets its own picture."
-            Write-Host ""
-        }
-    } catch {
-        Write-Warning "Could not check the wallpaper fit. If every screen shows the same picture, set 'Choose a fit' to Fill in Settings > Personalization > Background."
-    }
-}
-
-# 3. Set one screen at a time.
+# 2. Pick a picture for each screen.
 $missing = @()
-$planned = @()
 for ($n = 0; $n -lt $screens.Count; $n++) {
-    $num   = $n + 1
-    $sc    = $screens[$n]
-    $label = "Screen $num ($($sc.Device), $($sc.Size))"
-
+    $num = $n + 1
+    $sc  = $screens[$n]
     $file = $null
     foreach ($ext in $Extensions) {
         $candidate = Join-Path $WallpaperDir "monitor$num$ext"
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { $file = $candidate; break }
     }
-    if (-not $file) {
-        Write-Warning "$label`: no picture named monitor$num.jpg in $WallpaperDir - left as it is."
-        $missing += "monitor$num.jpg"
-        continue
-    }
-    if ($sc.Paths.Count -eq 0) {
-        Write-Warning "$label`: Windows didn't give this script a wallpaper slot for this screen - left as it is."
-        continue
-    }
-    $ok = $false
-    foreach ($p in $sc.Paths) {
-        try { $dw::Set($p, $file); $ok = $true } catch { }
-        Start-Sleep -Milliseconds 400
-    }
-    if ($ok) {
-        $planned += [pscustomobject]@{ Label = $label; Screen = $sc; File = $file }
-        Write-Host "$label -> $(Split-Path -Leaf $file)$(if ($sc.Guessed) { '  (matched by elimination)' })"
+    $sc | Add-Member -NotePropertyName Index -NotePropertyValue $num
+    $sc | Add-Member -NotePropertyName File  -NotePropertyValue $file
+    $scaleText = $(if ($sc.Scale -gt 0) { ", $($sc.Scale)%" } else { '' })
+    $label = "Screen $num ($($sc.Device), $($sc.Width)x$($sc.Height)$scaleText)"
+    if ($file) {
+        Write-Host "$label -> $(Split-Path -Leaf $file)"
     } else {
-        Write-Warning "$label`: Windows refused to set $(Split-Path -Leaf $file)."
+        Write-Warning "$label`: no picture named monitor$num.jpg in $WallpaperDir - this screen will be black."
+        $missing += "monitor$num.jpg"
+    }
+}
+if (-not ($screens | Where-Object { $_.File })) {
+    Write-Warning "No pictures found in $WallpaperDir. Nothing changed."
+    return
+}
+
+# 3. Build one picture covering every screen, each picture cropped to fill its own screen.
+$minX = [int]($screens | Measure-Object -Property Left -Minimum).Minimum
+$minY = [int]($screens | Measure-Object -Property Top  -Minimum).Minimum
+$maxX = [int]($screens | ForEach-Object { $_.Left + $_.Width }  | Measure-Object -Maximum).Maximum
+$maxY = [int]($screens | ForEach-Object { $_.Top  + $_.Height } | Measure-Object -Maximum).Maximum
+$totalW = $maxX - $minX
+$totalH = $maxY - $minY
+
+$canvas = New-Object System.Drawing.Bitmap -ArgumentList $totalW, $totalH, ([System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+$g = [System.Drawing.Graphics]::FromImage($canvas)
+try {
+    $g.Clear([System.Drawing.Color]::Black)
+    $g.InterpolationMode  = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.SmoothingMode      = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+    $g.PixelOffsetMode    = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+    $attrs = New-Object System.Drawing.Imaging.ImageAttributes
+    $attrs.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)   # no thin lines at the edges
+
+    foreach ($sc in $screens | Where-Object { $_.File }) {
+        $img = [System.Drawing.Image]::FromFile($sc.File)
+        try {
+            # Turn phone photos the right way up.
+            if ($img.PropertyIdList -contains 0x0112) {
+                switch ([int]$img.GetPropertyItem(0x0112).Value[0]) {
+                    3 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate180FlipNone) }
+                    6 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone) }
+                    8 { $img.RotateFlip([System.Drawing.RotateFlipType]::Rotate270FlipNone) }
+                }
+            }
+            [int]$x = $sc.Left - $minX
+            [int]$y = $sc.Top - $minY
+            [int]$sw = $sc.Width
+            [int]$sh = $sc.Height
+            $scale = [Math]::Max($sw / $img.Width, $sh / $img.Height)
+            [int]$w = [Math]::Ceiling($img.Width * $scale)
+            [int]$h = [Math]::Ceiling($img.Height * $scale)
+            [int]$dx = [Math]::Floor($x + ($sw - $w) / 2)
+            [int]$dy = [Math]::Floor($y + ($sh - $h) / 2)
+            $dest = New-Object System.Drawing.Rectangle -ArgumentList $dx, $dy, $w, $h
+            $g.SetClip((New-Object System.Drawing.Rectangle -ArgumentList $x, $y, $sw, $sh))
+            $g.DrawImage($img, $dest, 0, 0, $img.Width, $img.Height, [System.Drawing.GraphicsUnit]::Pixel, $attrs)
+            $g.ResetClip()
+        } finally {
+            $img.Dispose()
+        }
+    }
+} finally {
+    $g.Dispose()
+}
+
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+# A new file name each time, so Windows doesn't show an old cached copy.
+$outFile = Join-Path $OutDir ("combined-{0}.jpg" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+try {
+    $jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+    $params = New-Object System.Drawing.Imaging.EncoderParameters -ArgumentList 1
+    $params.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter -ArgumentList ([System.Drawing.Imaging.Encoder]::Quality), ([long]95)
+    $canvas.Save($outFile, $jpeg, $params)
+} finally {
+    $canvas.Dispose()
+}
+
+# 4. Set it with the fit "Span", so Windows lays it across all screens.
+$DWPOS_SPAN = 5
+$set = $false
+try {
+    $nat::SetPosition($DWPOS_SPAN)
+    $nat::SetAll($outFile)
+    $set = $true
+} catch {
+    Write-Warning "Windows' wallpaper setting refused it: $(Get-ErrorText $_). Trying the older way."
+}
+if (-not $set) {
+    try {
+        Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '22'
+        Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name TileWallpaper  -Value '0'
+        $set = $nat::SetClassic($outFile)
+        if (-not $set) { Write-Warning "The older way failed too (error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))." }
+    } catch {
+        Write-Warning "The older way failed too: $(Get-ErrorText $_)"
     }
 }
 
-# 4. Check each screen kept its picture; set it again once if another screen's picture replaced it.
-Start-Sleep -Milliseconds 800
-$wrong = @()
-foreach ($item in $planned) {
-    $got = $null
-    try { $got = $dw::Get($item.Screen.Paths[0]) } catch { }
-    if ($got -and ($got -ne $item.File)) {
-        foreach ($p in $item.Screen.Paths) { try { $dw::Set($p, $item.File) } catch { }; Start-Sleep -Milliseconds 400 }
-        Start-Sleep -Milliseconds 800
-        try { $got = $dw::Get($item.Screen.Paths[0]) } catch { }
-        if ($got -ne $item.File) { $wrong += $item.Label }
+# 5. Read it back.
+Write-Host ""
+if ($set) {
+    Start-Sleep -Milliseconds 800
+    $problems = @()
+    try {
+        if ($nat::GetPosition() -ne $DWPOS_SPAN) { $problems += "the fit isn't Span" }
+        $got = $nat::GetAll()
+        if ($got -and ($got -ne $outFile)) { $problems += "Windows shows a different picture ($got)" }
+    } catch {
+        $problems += "couldn't read the setting back: $(Get-ErrorText $_)"
     }
-}
-if ($wrong.Count -gt 0) {
-    Write-Host ""
-    Write-Warning "Windows didn't keep the picture on: $($wrong -join '; '). Something on this PC may be resetting the wallpaper."
+    if ($problems.Count -gt 0) {
+        Write-Warning "Set, but $($problems -join '; '). Something on this PC may be managing the wallpaper."
+    } else {
+        Write-Host "Done. Each screen now shows its own picture."
+    }
+    # Keep only the newest combined picture.
+    Get-ChildItem -LiteralPath $OutDir -Filter 'combined-*.jpg' |
+        Where-Object { $_.FullName -ne $outFile } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+} else {
+    Write-Warning "The wallpaper wasn't changed. The combined picture is at $outFile if you want to set it yourself with the fit 'Span'."
 }
 
 if ($missing.Count -gt 0) {
     Write-Host ""
     Write-Host "Add $($missing -join ', ') to this folder to give every screen its own picture."
 }
-
-# Details for troubleshooting.
-$leftover = @($slots | Where-Object { -not $_.Screen } | Where-Object { $sp = $_.Path; -not ($screens | Where-Object { $_.Paths -contains $sp }) })
-if ($leftover.Count -gt 0) {
-    Write-Host ""
-    Write-Host "($($leftover.Count) leftover display connection(s) Windows remembers were ignored.)"
-}
+Write-Host "If two screens show each other's pictures, swap those two file names."
